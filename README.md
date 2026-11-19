@@ -15,9 +15,7 @@ satisfied UI/UX (user experience) for usage.
 github (issues)
 Collab on Github
 
-
-Projects:
-Live match scoring
-CV ATS system (to accept CVs requests sent)
-----
+Projects: 
+Live match scoring 
+CV ATS system (to accept CVs requests sent) 
 Real time stock market system (MAYBE)
