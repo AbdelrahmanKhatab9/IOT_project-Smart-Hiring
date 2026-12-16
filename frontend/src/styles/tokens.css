@@ -1,0 +1,119 @@
+:root {
+  color-scheme: light;
+
+  /* Typography — Minimalism & Swiss Style + Data-Dense Dashboard */
+  --font-sans: "Helvetica Neue", Helvetica, Inter, Arial, ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+  /* Neutrals */
+  --slate-25: #fbfcfe;
+  --slate-50: #f8fafc;
+  --slate-100: #f1f5f9;
+  --slate-200: #e2e8f0;
+  --slate-300: #cbd5e1;
+  --slate-400: #94a3b8;
+  --slate-500: #64748b;
+  --slate-600: #475569;
+  --slate-700: #334155;
+  --slate-800: #1e293b;
+  --slate-900: #0f172a;
+  --slate-950: #020617;
+
+  /* Accent (Swiss Black + Warm Tan + Technical Indigo) */
+  --swiss-black: #000000;
+  --swiss-paper: #f5f1e8;
+  --swiss-tan: #b38b6d;
+  --indigo-50: #f5f1e8;
+  --indigo-100: #ebe4d5;
+  --indigo-200: #d1d5db;
+  --indigo-300: #9ca3af;
+  --indigo-400: #4b5563;
+  --indigo-500: #1f2937;
+  --indigo-600: #000000;
+  --indigo-700: #1f2937;
+  --indigo-800: #111827;
+  --indigo-900: #000000;
+
+  /* Status */
+  --green-50: #ecfdf5;
+  --green-100: #d1fae5;
+  --green-600: #059669;
+  --green-700: #047857;
+  --amber-50: #fffbeb;
+  --amber-100: #fef3c7;
+  --amber-600: #d97706;
+  --amber-700: #b45309;
+  --red-50: #fef2f2;
+  --red-100: #fee2e2;
+  --red-600: #dc2626;
+  --red-700: #b91c1c;
+  --teal-50: #f0fdfa;
+  --teal-600: #0d9488;
+
+  /* Semantic (Minimalism & Swiss Style + Data-Dense Dashboard) */
+  --bg: #f3f4f6;
+  --bg-elevated: #ffffff;
+  --surface: #ffffff;
+  --surface-soft: #f9fafb;
+  --surface-muted: #f5f1e8;
+  --border: #e5e7eb;
+  --border-strong: #d1d5db;
+  --text: #000000;
+  --text-secondary: #4b5563;
+  --text-muted: #6b7280;
+  --text-faint: #808080;
+  --primary: #000000;
+  --primary-strong: #1f2937;
+  --primary-soft: #f5f1e8;
+  --primary-border: #111827;
+  --success: #047857;
+  --success-soft: var(--green-50);
+  --warning: #b45309;
+  --warning-soft: var(--amber-50);
+  --danger: #dc2626;
+  --danger-soft: var(--red-50);
+  --info: #3b82f6;
+  --info-soft: #eff6ff;
+
+  /* Architectural Shape (Swiss sharp geometry + clean 4px UI controls) */
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-md: 4px;
+  --radius-lg: 4px;
+  --radius-xl: 6px;
+  --radius-pill: 999px;
+
+  /* Flat Swiss Elevation (1px rules replace heavy drop shadows) */
+  --shadow-xs: none;
+  --shadow-sm: none;
+  --shadow-md: 0 2px 6px rgba(0, 0, 0, 0.06);
+  --shadow-lg: 0 12px 30px -12px rgba(0, 0, 0, 0.16);
+  --shadow-pop: 0 20px 44px -16px rgba(0, 0, 0, 0.22);
+
+  /* Layout */
+  --sidebar-width: 276px;
+  --topbar-height: 68px;
+  --page-max: 1480px;
+  --page-pad: 32px;
+
+  /* Motion */
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --speed: 160ms;
+  --speed-slow: 280ms;
+
+  /* Z-index */
+  --z-sidebar: 40;
+  --z-topbar: 30;
+  --z-overlay: 60;
+  --z-modal: 70;
+  --z-toast: 90;
+
+  /* Charts */
+  --chart-indigo: #6366f1;
+  --chart-indigo-soft: #c7d2fe;
+  --chart-teal: #14b8a6;
+  --chart-amber: #f59e0b;
+  --chart-rose: #f43f5e;
+  --chart-sky: #0ea5e9;
+  --chart-violet: #8b5cf6;
+}
