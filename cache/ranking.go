@@ -27,6 +27,8 @@ type ScoreResult struct {
 	KnockedOut           bool
 	AppliedAt            time.Time
 	BreakdownJSON        string
+	// Force allows re-applying an already-seen version (manual rescore).
+	Force bool
 }
 
 // ApplyScore updates the ranking atomically. It returns the new change
@@ -48,8 +50,12 @@ func (c *Client) ApplyScore(ctx context.Context, r ScoreResult) (int64, error) {
 	if r.KnockedOut {
 		knocked = 1
 	}
+	force := 0
+	if r.Force {
+		force = 1
+	}
 	return applyScoreScript.Run(ctx, c.rdb, keys,
 		r.ApplicationID, r.JobVersion, r.Score, knocked,
-		r.AppliedAt.UnixMilli(), r.BreakdownJSON, maxScore, topN,
+		r.AppliedAt.UnixMilli(), r.BreakdownJSON, maxScore, topN, force,
 	).Int64()
 }
