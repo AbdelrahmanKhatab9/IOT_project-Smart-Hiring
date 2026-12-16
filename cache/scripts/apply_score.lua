@@ -4,14 +4,17 @@
 --       7 job:{id}:changes    8 app:{app_id} (JSON cache, invalidated)
 -- ARGV: 1 app_id  2 job_version  3 score  4 knocked_out (0/1)
 --       5 applied_at (unix ms)  6 breakdown JSON  7 max_score  8 top_n
+--       9 force (0/1) - allow re-applying the same version (manual rescore)
 -- Returns the new change sequence, or 0 if the result is stale or a redelivery.
 local state, board, koBoard, counters, hist, seqKey, changes, appCache = unpack(KEYS)
 local id, version, score = ARGV[1], tonumber(ARGV[2]), tonumber(ARGV[3])
 local knocked, maxScore = ARGV[4] == '1', tonumber(ARGV[7])
+local force = ARGV[9] == '1'
 
 local old = redis.call('HMGET', state, 'score_version', 'score', 'knocked_out')
 local oldVersion = tonumber(old[1])
-if oldVersion and version <= oldVersion then return 0 end
+if oldVersion and version < oldVersion then return 0 end
+if not force and oldVersion and version == oldVersion then return 0 end
 
 -- 10 equal buckets; the max score falls in the last one.
 local function bucket(s)
