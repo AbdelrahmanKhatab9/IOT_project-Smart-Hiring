@@ -80,8 +80,11 @@ func (h *Handler) Router() http.Handler {
 		r.Get("/jobs/{job_id}/applications", h.ListApplications)
 		r.Get("/jobs/{job_id}/applications/{application_id}", h.GetApplication)
 		r.Get("/jobs/{job_id}/applications/{application_id}/cv", h.DownloadCV)
+		r.Get("/jobs/{job_id}/applications/{application_id}/notes", h.ApplicationNotes)
+		r.Post("/jobs/{job_id}/applications/{application_id}/notes", h.AddApplicationNote)
 		r.Post("/jobs/{job_id}/applications/{application_id}/score", h.ScoreApplication)
 		r.Post("/jobs/{job_id}/applications/{application_id}/decision", h.Decision)
+		r.Get("/jobs/{job_id}/compare", h.CompareApplications)
 		r.Post("/jobs/{job_id}/rescore", h.RescoreJob)
 		r.Get("/jobs/{job_id}/leaderboard", h.Leaderboard)
 		r.Get("/jobs/{job_id}/changes", h.Changes)
@@ -525,7 +528,11 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	app, err := h.svc.SetDecision(r.Context(), jobID, appID, in.Decision, in.Note)
+	actor := in.Actor
+	if strings.TrimSpace(actor) == "" {
+		actor = r.Header.Get("X-Actor")
+	}
+	app, err := h.svc.SetDecisionWithActor(r.Context(), jobID, appID, in.Decision, in.Note, actor)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -536,6 +543,75 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 		"decision":       app.Decision,
 		"decision_note":  app.DecisionNote,
 	})
+}
+
+// ApplicationNotes handles GET /jobs/{job_id}/applications/{application_id}/notes.
+func (h *Handler) ApplicationNotes(w http.ResponseWriter, r *http.Request) {
+	jobID, err := httpx.JobID(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	appID, err := httpx.ApplicationID(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	res, err := h.svc.ApplicationNotesAndActivity(r.Context(), jobID, appID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
+// AddApplicationNote handles POST /jobs/{job_id}/applications/{application_id}/notes.
+func (h *Handler) AddApplicationNote(w http.ResponseWriter, r *http.Request) {
+	jobID, err := httpx.JobID(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	appID, err := httpx.ApplicationID(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	var in models.RecruiterNoteInput
+	if err := httpx.DecodeJSON(w, r, &in); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	author := in.Author
+	if strings.TrimSpace(author) == "" {
+		author = r.Header.Get("X-Actor")
+	}
+	note, err := h.svc.AddRecruiterNote(r.Context(), jobID, appID, author, in.Content)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, note)
+}
+
+// CompareApplications handles GET /jobs/{job_id}/compare?ids=id1,id2,...
+func (h *Handler) CompareApplications(w http.ResponseWriter, r *http.Request) {
+	jobID, err := httpx.JobID(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	raw := r.URL.Query().Get("ids")
+	var ids []string
+	if raw != "" {
+		ids = strings.Split(raw, ",")
+	}
+	res, err := h.svc.CompareApplications(r.Context(), jobID, ids)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
 // RescoreJob re-scores every application of a job.

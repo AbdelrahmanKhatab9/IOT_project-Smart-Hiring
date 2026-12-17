@@ -29,6 +29,10 @@ type Store interface {
 	SaveScore(ctx context.Context, u repository.ScoreUpdate) (bool, error)
 	MarkFailed(ctx context.Context, applicationID string) error
 	SetDecision(ctx context.Context, jobID int64, applicationID, decision, note string) (models.Application, error)
+	AddApplicationNote(ctx context.Context, note *models.RecruiterNote) error
+	ListApplicationNotes(ctx context.Context, jobID int64, applicationID string) ([]models.RecruiterNote, error)
+	AddApplicationActivity(ctx context.Context, entry *models.ActivityEntry) error
+	ListApplicationActivities(ctx context.Context, jobID int64, applicationID string) ([]models.ActivityEntry, error)
 	ApplicationsByIDs(ctx context.Context, jobID int64, ids []string) (map[string]models.Application, error)
 	ApplicationIDsForJob(ctx context.Context, jobID int64) ([]string, error)
 

@@ -46,7 +46,16 @@ function csvEscape(value) {
   return `"${text.replace(/"/g, '""')}"`;
 }
 
-function LeaderboardRow({ item, job, revision, flash, onDecision, decisionBusy }) {
+function LeaderboardRow({
+  item,
+  job,
+  revision,
+  flash,
+  selected,
+  onToggleSelect,
+  onDecision,
+  decisionBusy,
+}) {
   const [expanded, setExpanded] = useState(false);
   const applicationApi = useApi(
     ({ signal }) => getApplication(job.job_id, item.application_id, { signal }),
@@ -74,12 +83,20 @@ function LeaderboardRow({ item, job, revision, flash, onDecision, decisionBusy }
         }}
       >
         <td className="leaderboard-row__rank">
-          <span
-            className={`rank-medal rank-medal--${item.rank <= 3 ? item.rank : 'plain'}`}
-            title={`Rank ${item.rank}`}
-          >
-            {item.rank}
-          </span>
+          <div className="row" style={{ gap: 8, alignItems: 'center' }} onClick={(event) => event.stopPropagation()}>
+            <input
+              type="checkbox"
+              checked={selected}
+              onChange={() => onToggleSelect(item.application_id)}
+              aria-label={`Select ${candidateName(item, job.blind_review)} for comparison`}
+            />
+            <span
+              className={`rank-medal rank-medal--${item.rank <= 3 ? item.rank : 'plain'}`}
+              title={`Rank ${item.rank}`}
+            >
+              {item.rank}
+            </span>
+          </div>
         </td>
         <td>
           <div className="candidate-cell">
@@ -302,6 +319,7 @@ export default function LeaderboardPage() {
   const [flashIds, setFlashIds] = useState(() => new Set());
   const [decisionBusy, setDecisionBusy] = useState('');
   const [pendingDecision, setPendingDecision] = useState(null);
+  const [selectedIds, setSelectedIds] = useState([]);
   const previousItems = useRef(new Map());
 
   const boardApi = useApi(
@@ -380,6 +398,17 @@ export default function LeaderboardPage() {
     minScore !== '' ||
     includeKnocked;
   const updatedAt = boardApi.data?.updated_at;
+
+  const toggleCompareId = (appId) => {
+    setSelectedIds((prev) => {
+      if (prev.includes(appId)) return prev.filter((id) => id !== appId);
+      if (prev.length >= 5) {
+        toast.warning('Compare limit reached', 'You can compare up to 5 candidates at a time.');
+        return prev;
+      }
+      return [...prev, appId];
+    });
+  };
 
   const resetFilters = () => {
     setSearch('');
@@ -580,6 +609,17 @@ export default function LeaderboardPage() {
               <span>Show knocked out</span>
             </label>
             <div className="leaderboard-toolbar__actions">
+              {selectedIds.length > 0 ? (
+                <Button
+                  variant={selectedIds.length >= 2 ? 'primary' : 'secondary'}
+                  size="sm"
+                  icon="users"
+                  disabled={selectedIds.length < 2}
+                  to={`/admin/jobs/${job.job_id}/compare?ids=${encodeURIComponent(selectedIds.join(','))}`}
+                >
+                  Compare ({selectedIds.length})
+                </Button>
+              ) : null}
               {hasFilters ? (
                 <Button variant="ghost" size="sm" icon="close" onClick={resetFilters}>
                   Reset
@@ -651,7 +691,7 @@ export default function LeaderboardPage() {
               <table className="board__table" aria-label="Candidate leaderboard">
                 <thead>
                   <tr>
-                    <th scope="col" style={{ width: 56 }}>Rank</th>
+                    <th scope="col" style={{ width: 84 }}>Rank</th>
                     <th scope="col">Candidate</th>
                     <th scope="col" style={{ width: 128 }}>Score</th>
                     <th scope="col" style={{ width: 190 }}>Skills signal</th>
@@ -686,6 +726,8 @@ export default function LeaderboardPage() {
                           job={job}
                           revision={revision}
                           flash={flashIds.has(item.application_id)}
+                          selected={selectedIds.includes(item.application_id)}
+                          onToggleSelect={toggleCompareId}
                           onDecision={requestDecision}
                           decisionBusy={decisionBusy}
                         />

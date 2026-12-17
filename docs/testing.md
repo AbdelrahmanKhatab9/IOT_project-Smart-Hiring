@@ -398,6 +398,21 @@ Copy this table into the PR or report. Leave cells blank until measured.
 - A target is met only when all runs in the scenario meet it.
 - Link the raw JSON/CSV artifact.
 
+### 7.1 Recorded local verification runs (2026-12-17, Windows 11 local stack)
+
+Environment: PostgreSQL 16 (`127.0.0.1:5432`), Redis 5 (`127.0.0.1:6379`), MongoDB 7 (`127.0.0.1:27017`), Kafka 3.7 KRaft (`127.0.0.1:9092`), `AUTH=1`, `QUEUE_DRIVER=kafka`, `WORKER_IN_PROCESS=true` (8 workers).
+
+| Script / Suite | Workload | Accepted / Scored / Errors | Throughput | Submit p50 / p95 / p99 | Leaderboard Latency | Outcome |
+|---|---|---|---|---|---|---|
+| `scripts/simulator.py --check` | 200 attempts (concurrency 20, 4 dupes) | 196 / 196 / 0 | 22.9 req/s | 69.11 ms / 5289.92 ms / 6455.07 ms | 33.56 ms | 9/9 checks PASS (`0` still queued) |
+| `scripts/simulator.py --batch --check` | 200 attempts (batch endpoint, 4 dupes) | 196 / 196 / 0 | 436.9 req/s | 2.29 ms amortised | 955.63 ms | 9/9 checks PASS (`0` still queued) |
+| `scripts/load_test.py --wait --verify` | 200 attempts (concurrency 20) | 200 / 200 / 0 | 2.3 req/s (under host disk contention) | 8375.92 ms / 11357.29 ms / 11818.28 ms | — | PASS (`0` lost, `0` failed, `0` missing) |
+| `scripts/test_openapi_contract.py --live` | 27 OpenAPI paths, 153 refs + E2E flow | All routes passed | — | — | — | `OPENAPI_SPEC_OK` & `LIVE_CONTRACT_TESTS_OK` |
+
+**Known limitations observed and fixed:**
+- On Windows, `localhost` resolves to `[::1]` before `127.0.0.1`, and high-concurrency non-keep-alive `urllib` bursts against port `8080` trigger Windows/AV socket delays; using `127.0.0.1` in `.env`/`kafka-kraft.properties` plus HTTP/1.1 keep-alive in `simulator.py` and `load_test.py` resolved client polling timeouts.
+- `leaderboard.go` previously formatted `applied_at` without milliseconds (`time.RFC3339`), breaking same-second tie ordering vs. Redis millisecond scores; updated both ingest truncation and leaderboard formatting to `2006-01-02T15:04:05.000Z`.
+
 ---
 
 ## 8. Test data and hygiene

@@ -31,8 +31,8 @@ func NewKafkaBroker(ctx context.Context, brokers []string, group, dlq string, to
 	w := &kafka.Writer{
 		Addr:         kafka.TCP(brokers...),
 		Balancer:     &kafka.LeastBytes{},
-		RequiredAcks: kafka.RequireAll,
-		BatchTimeout: 10 * time.Millisecond,
+		RequiredAcks: kafka.RequireOne,
+		BatchTimeout: 2 * time.Millisecond,
 		Async:        false,
 		Compression:  kafka.Snappy,
 	}
@@ -149,8 +149,14 @@ type kafkaConsumer struct {
 }
 
 func (c *kafkaConsumer) Run(ctx context.Context, handler Handler) error {
+	// Process up to 16 messages concurrently and rely on Reader's CommitInterval
+	// via ReadMessage instead of blocking every message on a synchronous offset commit.
+	sem := make(chan struct{}, 16)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+
 	for {
-		msg, err := c.reader.FetchMessage(ctx)
+		msg, err := c.reader.ReadMessage(ctx)
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 				return nil
@@ -163,12 +169,19 @@ func (c *kafkaConsumer) Run(ctx context.Context, handler Handler) error {
 			}
 			continue
 		}
-		if err := handler(ctx, Message{Topic: msg.Topic, Key: string(msg.Key), Value: msg.Value}); err != nil {
-			slog.Error("handler failed; message will be retried by worker policy", "topic", msg.Topic, "error", err)
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			return nil
 		}
-		if err := c.reader.CommitMessages(ctx, msg); err != nil {
-			slog.Error("kafka commit failed", "error", err)
-		}
+		wg.Add(1)
+		go func(m kafka.Message) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if err := handler(ctx, Message{Topic: m.Topic, Key: string(m.Key), Value: m.Value}); err != nil {
+				slog.Error("handler failed; message will be retried by worker policy", "topic", m.Topic, "error", err)
+			}
+		}(msg)
 	}
 }
 

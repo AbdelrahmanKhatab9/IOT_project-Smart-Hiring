@@ -11,6 +11,7 @@ const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage'));
 const ApplicationDetailPage = lazy(() => import('./pages/ApplicationDetailPage'));
 const ApplicationStatusPage = lazy(() => import('./pages/ApplicationStatusPage'));
 const ApplyPage = lazy(() => import('./pages/ApplyPage'));
+const CandidateComparePage = lazy(() => import('./pages/CandidateComparePage'));
 const DashboardPage = lazy(() => import('./pages/DashboardPage'));
 const JobApplicationsPage = lazy(() => import('./pages/JobApplicationsPage'));
 const JobLayout = lazy(() => import('./pages/JobLayout'));
@@ -74,6 +75,7 @@ export default function App() {
             <Route path="leaderboard" element={<LeaderboardPage />} />
             <Route path="applications" element={<JobApplicationsPage />} />
             <Route path="applications/:applicationId" element={<ApplicationDetailPage />} />
+            <Route path="compare" element={<CandidateComparePage />} />
             <Route path="analytics" element={<AnalyticsPage />} />
           </Route>
           <Route path="settings" element={<SettingsPage />} />

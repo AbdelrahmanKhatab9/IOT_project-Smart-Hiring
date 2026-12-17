@@ -31,17 +31,22 @@ import (
 // --- In-memory fakes implementing service.Store, service.CVStore and service.RankingCache ---
 
 type fakeStore struct {
-	mu      sync.RWMutex
-	jobs    map[int64]*models.Job
-	apps    map[string]*models.Application
-	changes map[int64][]models.JobChange
+	mu         sync.RWMutex
+	jobs       map[int64]*models.Job
+	apps       map[string]*models.Application
+	changes    map[int64][]models.JobChange
+	notes      map[string][]models.RecruiterNote
+	activities map[string][]models.ActivityEntry
+	nextSeq    int64
 }
 
 func newFakeStore() *fakeStore {
 	return &fakeStore{
-		jobs:    map[int64]*models.Job{},
-		apps:    map[string]*models.Application{},
-		changes: map[int64][]models.JobChange{},
+		jobs:       map[int64]*models.Job{},
+		apps:       map[string]*models.Application{},
+		changes:    map[int64][]models.JobChange{},
+		notes:      map[string][]models.RecruiterNote{},
+		activities: map[string][]models.ActivityEntry{},
 	}
 }
 
@@ -383,6 +388,50 @@ func (f *fakeStore) SetDecision(_ context.Context, jobID int64, applicationID, d
 	app.Decision = decision
 	app.DecisionNote = note
 	return *app, nil
+}
+
+func (f *fakeStore) AddApplicationNote(_ context.Context, note *models.RecruiterNote) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextSeq++
+	note.ID = f.nextSeq
+	note.CreatedAt = time.Now().UTC()
+	f.notes[note.ApplicationID] = append([]models.RecruiterNote{*note}, f.notes[note.ApplicationID]...)
+	return nil
+}
+
+func (f *fakeStore) ListApplicationNotes(_ context.Context, jobID int64, applicationID string) ([]models.RecruiterNote, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var out []models.RecruiterNote
+	for _, n := range f.notes[applicationID] {
+		if n.JobID == jobID {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeStore) AddApplicationActivity(_ context.Context, entry *models.ActivityEntry) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextSeq++
+	entry.ID = f.nextSeq
+	entry.CreatedAt = time.Now().UTC()
+	f.activities[entry.ApplicationID] = append([]models.ActivityEntry{*entry}, f.activities[entry.ApplicationID]...)
+	return nil
+}
+
+func (f *fakeStore) ListApplicationActivities(_ context.Context, jobID int64, applicationID string) ([]models.ActivityEntry, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var out []models.ActivityEntry
+	for _, e := range f.activities[applicationID] {
+		if e.JobID == jobID {
+			out = append(out, e)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeStore) ApplicationsByIDs(_ context.Context, jobID int64, ids []string) (map[string]models.Application, error) {
@@ -1764,5 +1813,84 @@ func TestDecisionNoteInTrackerAndFullCVDownload(t *testing.T) {
 	items, _ := decodeJSONMap(t, lookupRec.Body.Bytes())["applications"].([]any)
 	if len(items) != 1 || items[0].(map[string]any)["decision_note"] != reason {
 		t.Fatalf("lookup decision_note mismatch: %+v", items)
+	}
+}
+
+func TestRecruiterNotesActivityAndCompare(t *testing.T) {
+	env := newTestEnv(t, false)
+	seedJob(t, env, 8002, false, 10)
+
+	// Submit two candidates and wait for scoring.
+	s1 := env.doJSON(t, http.MethodPost, "/api/v1/jobs/8002/applications", map[string]any{
+		"name": "Omar Adel", "email": "omar@example.com", "skills": []string{"go", "kafka", "redis"},
+		"years_experience": 6, "education": "MASTER", "cv_text": "Go Kafka Redis distributed backend.",
+	})
+	if s1.Code != http.StatusAccepted {
+		t.Fatalf("submit 1 = %d", s1.Code)
+	}
+	id1, _ := decodeJSONMap(t, s1.Body.Bytes())["application_id"].(string)
+
+	s2 := env.doJSON(t, http.MethodPost, "/api/v1/jobs/8002/applications", map[string]any{
+		"name": "Nour Tarek", "email": "nour@example.com", "skills": []string{"go", "python"},
+		"years_experience": 3, "education": "BACHELOR", "cv_text": "Go Python backend services.",
+	})
+	if s2.Code != http.StatusAccepted {
+		t.Fatalf("submit 2 = %d", s2.Code)
+	}
+	id2, _ := decodeJSONMap(t, s2.Body.Bytes())["application_id"].(string)
+
+	waitForScored(t, env, id1)
+	waitForScored(t, env, id2)
+
+	// Private recruiter note + actor-tracked decision appear in /notes and NOT on candidate tracker.
+	nRec := env.doJSON(t, http.MethodPost, "/api/v1/jobs/8002/applications/"+id1+"/notes", map[string]any{
+		"author":  "Ali Yehia",
+		"content": "Interview scheduled.",
+	})
+	if nRec.Code != http.StatusCreated {
+		t.Fatalf("add note = %d: %s", nRec.Code, nRec.Body.String())
+	}
+	dRec := env.doJSON(t, http.MethodPost, "/api/v1/jobs/8002/applications/"+id1+"/decision", map[string]any{
+		"decision": "SHORTLISTED",
+		"note":     "Strong technical background.",
+		"actor":    "Ali Yehia",
+	})
+	if dRec.Code != http.StatusOK {
+		t.Fatalf("decision = %d: %s", dRec.Code, dRec.Body.String())
+	}
+
+	notesRec := env.doJSON(t, http.MethodGet, "/api/v1/jobs/8002/applications/"+id1+"/notes", nil)
+	if notesRec.Code != http.StatusOK {
+		t.Fatalf("get notes = %d: %s", notesRec.Code, notesRec.Body.String())
+	}
+	nm := decodeJSONMap(t, notesRec.Body.Bytes())
+	notes, _ := nm["notes"].([]any)
+	acts, _ := nm["activities"].([]any)
+	if len(notes) != 1 || notes[0].(map[string]any)["content"] != "Interview scheduled." {
+		t.Fatalf("unexpected notes: %+v", nm)
+	}
+	if len(acts) != 2 || acts[0].(map[string]any)["action"] != "DECISION_CHANGED" || acts[0].(map[string]any)["actor"] != "Ali Yehia" {
+		t.Fatalf("unexpected activities: %+v", acts)
+	}
+
+	// Private note must NOT appear on public candidate status endpoint.
+	pubRec := env.doJSON(t, http.MethodGet, "/api/v1/applications/"+id1, nil)
+	if strings.Contains(pubRec.Body.String(), "Interview scheduled.") {
+		t.Fatalf("private note leaked on candidate tracker: %s", pubRec.Body.String())
+	}
+
+	// Side-by-side candidate comparison.
+	cmpBad := env.doJSON(t, http.MethodGet, "/api/v1/jobs/8002/compare?ids="+id1, nil)
+	if cmpBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when comparing <2 candidates, got %d", cmpBad.Code)
+	}
+	cmpRec := env.doJSON(t, http.MethodGet, "/api/v1/jobs/8002/compare?ids="+id1+","+id2, nil)
+	if cmpRec.Code != http.StatusOK {
+		t.Fatalf("compare = %d: %s", cmpRec.Code, cmpRec.Body.String())
+	}
+	cm := decodeJSONMap(t, cmpRec.Body.Bytes())
+	cands, _ := cm["candidates"].([]any)
+	if len(cands) != 2 || cands[0].(map[string]any)["application_id"] != id1 || cands[1].(map[string]any)["application_id"] != id2 {
+		t.Fatalf("unexpected compare payload: %+v", cm)
 	}
 }

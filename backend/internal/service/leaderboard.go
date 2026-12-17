@@ -126,7 +126,7 @@ func (s *Service) leaderboardFromDB(ctx context.Context, job *models.Job, f Lead
 func toLeaderboardItem(app models.Application, score float64, rank int) models.LeaderboardItem {
 	applied := ""
 	if !app.AppliedAt.IsZero() {
-		applied = app.AppliedAt.UTC().Format(time.RFC3339)
+		applied = app.AppliedAt.UTC().Format("2006-01-02T15:04:05.000Z")
 	}
 	return models.LeaderboardItem{
 		Rank:            rank,

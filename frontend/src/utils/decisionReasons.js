@@ -14,3 +14,9 @@ export const DECISION_REASON_PRESETS = {
   ],
   NEW: [],
 };
+
+export const PRIVATE_NOTE_PRESETS = [
+  'Strong technical background.',
+  'Interview scheduled.',
+  'Needs further evaluation.',
+];

@@ -14,13 +14,15 @@ import { useApi } from '../hooks/useApi';
 import { useLiveRefresh } from '../hooks/useLiveRefresh';
 import { useToast } from '../hooks/useToast';
 import {
+  addApplicationNote,
   fetchApplicationCvBlob,
   getApplication,
+  getApplicationNotes,
   scoreApplication,
   setDecision,
 } from '../services/applications';
 import { DECISIONS, DECISION_LABELS } from '../utils/constants';
-import { DECISION_REASON_PRESETS } from '../utils/decisionReasons';
+import { DECISION_REASON_PRESETS, PRIVATE_NOTE_PRESETS } from '../utils/decisionReasons';
 import {
   candidateName,
   formatBytes,
@@ -42,11 +44,18 @@ export default function ApplicationDetailPage() {
     ({ signal }) => getApplication(jobId, applicationId, { signal }),
     [jobId, applicationId, revision],
   );
+  const notesApi = useApi(
+    ({ signal }) => getApplicationNotes(jobId, applicationId, { signal }),
+    [jobId, applicationId, revision],
+  );
   const app = appApi.data;
 
   const [decision, setDecisionValue] = useState('NEW');
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
+  const [privateNote, setPrivateNote] = useState('');
+  const [noteAuthor, setNoteAuthor] = useState('Recruiter');
+  const [savingPrivateNote, setSavingPrivateNote] = useState(false);
   const [rescoring, setRescoring] = useState(false);
   const [downloadingCv, setDownloadingCv] = useState(false);
   const [previewingPdf, setPreviewingPdf] = useState(false);
@@ -78,14 +87,33 @@ export default function ApplicationDetailPage() {
     if (!app || saving) return;
     setSaving(true);
     try {
-      await setDecision(jobId, applicationId, nextDecision, note.trim());
+      await setDecision(jobId, applicationId, nextDecision, note.trim(), {
+        actor: noteAuthor.trim() || 'Recruiter',
+      });
       setDecisionValue(nextDecision);
       toast.success('Decision saved', `Candidate marked as ${DECISION_LABELS[nextDecision] || nextDecision}.`);
       appApi.refresh({ silent: true });
+      notesApi.refresh({ silent: true });
     } catch (error) {
       toast.error('Could not save decision', error.message);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleAddPrivateNote = async (event) => {
+    event.preventDefault();
+    if (!privateNote.trim() || savingPrivateNote) return;
+    setSavingPrivateNote(true);
+    try {
+      await addApplicationNote(jobId, applicationId, privateNote.trim(), noteAuthor.trim() || 'Recruiter');
+      setPrivateNote('');
+      toast.success('Private note added', 'Saved to recruiter notes and activity history.');
+      notesApi.refresh({ silent: true });
+    } catch (error) {
+      toast.error('Could not save private note', error.message);
+    } finally {
+      setSavingPrivateNote(false);
     }
   };
 
@@ -487,6 +515,120 @@ export default function ApplicationDetailPage() {
               >
                 Reject
               </Button>
+            </div>
+          </Card>
+
+          <Card
+            title="Private recruiter notes & activity"
+            subtitle="Internal evaluation log · never shown to candidates"
+          >
+            <form className="stack stack--sm" onSubmit={handleAddPrivateNote}>
+              <label className="field">
+                <span className="field__label">Reviewer name</span>
+                <input
+                  className="input input--sm"
+                  type="text"
+                  maxLength={80}
+                  value={noteAuthor}
+                  onChange={(event) => setNoteAuthor(event.target.value)}
+                  placeholder="Recruiter"
+                />
+              </label>
+              <label className="field">
+                <span className="field__label">Add private note</span>
+                <textarea
+                  className="textarea"
+                  rows={3}
+                  maxLength={2000}
+                  value={privateNote}
+                  onChange={(event) => setPrivateNote(event.target.value)}
+                  placeholder="e.g. Strong technical background. Interview scheduled."
+                />
+              </label>
+              <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                {PRIVATE_NOTE_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className="btn btn--ghost btn--sm"
+                    onClick={() => setPrivateNote(preset)}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              <div className="row row--end">
+                <Button
+                  type="submit"
+                  size="sm"
+                  loading={savingPrivateNote}
+                  disabled={!privateNote.trim()}
+                >
+                  Add private note
+                </Button>
+              </div>
+            </form>
+
+            <div className="stack stack--sm" style={{ marginTop: 16 }}>
+              <span className="detail-section__label">Saved private notes</span>
+              {(notesApi.data?.notes || []).length === 0 ? (
+                <p className="muted" style={{ margin: 0, fontSize: '0.82rem' }}>
+                  No private recruiter notes yet.
+                </p>
+              ) : (
+                (notesApi.data?.notes || []).map((entry) => (
+                  <div
+                    key={entry.id}
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: 'var(--radius-sm)',
+                      border: '1px solid var(--border-subtle)',
+                      background: 'var(--surface-1)',
+                    }}
+                  >
+                    <div className="row row--between" style={{ fontSize: '0.76rem' }}>
+                      <strong>{entry.author || 'Recruiter'}</strong>
+                      <span className="muted">{formatDateTime(entry.created_at)}</span>
+                    </div>
+                    <p style={{ margin: '4px 0 0', fontSize: '0.86rem', whiteSpace: 'pre-wrap' }}>
+                      {entry.content}
+                    </p>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="stack stack--sm" style={{ marginTop: 16 }}>
+              <span className="detail-section__label">Activity history</span>
+              {(notesApi.data?.activities || []).length === 0 ? (
+                <p className="muted" style={{ margin: 0, fontSize: '0.82rem' }}>
+                  No status changes recorded yet.
+                </p>
+              ) : (
+                (notesApi.data?.activities || []).map((act) => (
+                  <div
+                    key={act.id}
+                    style={{
+                      fontSize: '0.8rem',
+                      padding: '6px 0',
+                      borderBottom: '1px solid var(--border-subtle)',
+                    }}
+                  >
+                    <div className="row row--between">
+                      <span>
+                        <strong>{act.actor || 'Recruiter'}</strong>{' '}
+                        {act.action === 'DECISION_CHANGED'
+                          ? `changed decision${act.old_value ? ` ${act.old_value}` : ''} → ${act.new_value}`
+                          : 'added a private note'}
+                      </span>
+                      <span className="muted">{formatDateTime(act.created_at)}</span>
+                    </div>
+                    {act.details ? (
+                      <div className="muted" style={{ marginTop: 2 }}>{act.details}</div>
+                    ) : null}
+                  </div>
+                ))
+              )}
             </div>
           </Card>
         </div>

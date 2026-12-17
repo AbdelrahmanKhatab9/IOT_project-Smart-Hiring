@@ -97,7 +97,7 @@ func (s *Service) ProcessApplication(ctx context.Context, jobID int64, appID str
 		return nil
 	}
 
-	// Audit trail in MongoDB (best effort).
+	// Audit trail in MongoDB (best effort, off the scoring critical path).
 	if s.mongo != nil && s.mongo.Enabled() {
 		history := &models.ExtractionHistory{
 			ApplicationID:   appID,
@@ -110,9 +110,11 @@ func (s *Service) ProcessApplication(ctx context.Context, jobID int64, appID str
 			Score:           result.Breakdown.FinalScore,
 			CreatedAt:       nowUTC(),
 		}
-		if err := s.mongo.AppendHistory(ctx, history); err != nil {
-			slog.Debug("mongo history append failed", "application_id", appID, "error", err)
-		}
+		s.enqueueMongo(func(mctx context.Context) {
+			if err := s.mongo.AppendHistory(mctx, history); err != nil {
+				slog.Debug("mongo history append failed", "application_id", appID, "error", err)
+			}
+		})
 	}
 
 	// Ranking in Redis. Capture the previous top-N so TOP_CHANGED is only

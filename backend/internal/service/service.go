@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/AbdelrahmanKhatab9/IOT_project/backend/internal/config"
@@ -24,13 +25,15 @@ import (
 
 // Service is the application core.
 type Service struct {
-	cfg    config.Config
-	db     Store
-	mongo  CVStore
-	cache  RankingCache
-	broker queue.Broker
-	calc   *scoring.Calculator
-	start  time.Time
+	cfg       config.Config
+	db        Store
+	mongo     CVStore
+	cache     RankingCache
+	broker    queue.Broker
+	calc      *scoring.Calculator
+	start     time.Time
+	mongoOnce sync.Once
+	mongoQ    chan func(context.Context)
 }
 
 // New wires the service using concrete infrastructure clients.
@@ -60,6 +63,31 @@ func NewWithDeps(cfg config.Config, db Store, mongo CVStore, cacheClient Ranking
 		broker: broker,
 		calc:   scoring.New(),
 		start:  time.Now().UTC(),
+		mongoQ: make(chan func(context.Context), 2048),
+	}
+}
+
+// enqueueMongo runs best-effort CV document/history writes off the critical path
+// with bounded concurrency so MongoDB latency cannot stall ingestion or scoring.
+func (s *Service) enqueueMongo(fn func(context.Context)) {
+	if s.mongo == nil || !s.mongo.Enabled() || fn == nil {
+		return
+	}
+	s.mongoOnce.Do(func() {
+		for range 4 {
+			go func() {
+				for task := range s.mongoQ {
+					c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					task(c)
+					cancel()
+				}
+			}()
+		}
+	})
+	select {
+	case s.mongoQ <- fn:
+	default:
+		slog.Warn("mongo async queue full; dropping best-effort write")
 	}
 }
 
@@ -177,6 +205,21 @@ func (s *Service) jobForScoring(ctx context.Context, jobID int64) (*models.Job, 
 	return job, nil
 }
 
+// cachedJob loads a job from Redis first and translates repository errors to HTTP errors.
+func (s *Service) cachedJob(ctx context.Context, jobID int64) (*models.Job, error) {
+	if err := s.requireDB(); err != nil {
+		return nil, err
+	}
+	job, err := s.jobForScoring(ctx, jobID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, httpx.ErrNotFound("job")
+	}
+	if err != nil {
+		return nil, httpx.ErrInternal(err)
+	}
+	return job, nil
+}
+
 // HealthReport is the /health payload.
 type HealthReport struct {
 	Status       string            `json:"status"`
@@ -187,17 +230,25 @@ type HealthReport struct {
 // Version is reported by /health and the root endpoint.
 const Version = "1.0.0"
 
-// Health checks every dependency without failing the request.
+// Health checks every dependency concurrently without failing the request.
 func (s *Service) Health(ctx context.Context) HealthReport {
 	deps := map[string]string{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
 	check := func(name string, fn func(context.Context) error) {
-		c, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		if err := fn(c); err != nil {
-			deps[name] = "down"
-			return
-		}
-		deps[name] = "ok"
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			status := "ok"
+			if err := fn(c); err != nil {
+				status = "down"
+			}
+			mu.Lock()
+			deps[name] = status
+			mu.Unlock()
+		}()
 	}
 	check("postgres", func(c context.Context) error {
 		if s.db == nil {
@@ -223,6 +274,7 @@ func (s *Service) Health(ctx context.Context) HealthReport {
 		}
 		return s.broker.Healthy(c)
 	})
+	wg.Wait()
 
 	status := "ok"
 	for _, name := range []string{"postgres", "redis"} {

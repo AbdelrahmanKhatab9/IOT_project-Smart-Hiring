@@ -14,6 +14,7 @@ Examples:
 """
 
 import argparse
+import http.client
 import json
 import math
 import random
@@ -24,7 +25,7 @@ import urllib.error
 import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 FIRST_NAMES = [
     "Nour", "Sara", "Omar", "Mona", "Youssef", "Lina", "Karim", "Hana",
@@ -60,29 +61,71 @@ class HttpError(Exception):
         return "HTTP %s %s: %s" % (self.status, self.code or "ERROR", self.message)
 
 
+_THREAD_LOCAL = threading.local()
+
+
+def _pooled_http_request(url, method, data, headers, timeout):
+    parsed = urlparse(url)
+    if parsed.scheme != "http" or not parsed.netloc:
+        return None
+    target = parsed.path or "/"
+    if parsed.query:
+        target = "%s?%s" % (target, parsed.query)
+    conns = getattr(_THREAD_LOCAL, "conns", None)
+    if conns is None:
+        conns = {}
+        _THREAD_LOCAL.conns = conns
+    key = (parsed.netloc, timeout)
+    last_exc = None
+    for attempt in range(2):
+        conn = conns.get(key)
+        if conn is None:
+            conn = http.client.HTTPConnection(parsed.netloc, timeout=timeout)
+            conns[key] = conn
+        try:
+            conn.request(method, target, body=data, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read()
+            return resp.status, raw
+        except (http.client.HTTPException, ConnectionError, OSError) as exc:
+            last_exc = exc
+            conns.pop(key, None)
+            try:
+                conn.close()
+            except Exception:
+                pass
+            if attempt == 0 and isinstance(exc, (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError)):
+                continue
+            raise TransportError(str(exc))
+    raise TransportError(str(last_exc))
+
+
 def request_json(base, method, path, payload=None, timeout=30, api_key=None):
+    url = base.rstrip("/") + path
     data = None
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": "application/json", "Connection": "keep-alive"}
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"
     if api_key:
         headers["X-API-Key"] = api_key
-    request = urllib.request.Request(
-        base.rstrip("/") + path, data=data, headers=headers, method=method
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            status = response.getcode()
-            raw = response.read()
-    except urllib.error.HTTPError as exc:
-        status = exc.code
+    pooled = _pooled_http_request(url, method, data, headers, timeout)
+    if pooled is not None:
+        status, raw = pooled
+    else:
+        request = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            raw = exc.read()
-        except Exception:
-            raw = b""
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-        raise TransportError(str(exc))
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                status = response.getcode()
+                raw = response.read()
+        except urllib.error.HTTPError as exc:
+            status = exc.code
+            try:
+                raw = exc.read()
+            except Exception:
+                raw = b""
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
+            raise TransportError(str(exc))
     body = None
     if raw:
         try:

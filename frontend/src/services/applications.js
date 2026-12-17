@@ -193,7 +193,7 @@ export async function scoreApplication(jobId, applicationId, { signal } = {}) {
   );
 }
 
-export async function setDecision(jobId, applicationId, decision, note, { signal } = {}) {
+export async function setDecision(jobId, applicationId, decision, note, { actor, signal } = {}) {
   return apiRequest(
     `/jobs/${encodeURIComponent(jobId)}/applications/${encodeURIComponent(applicationId)}/decision`,
     {
@@ -202,9 +202,55 @@ export async function setDecision(jobId, applicationId, decision, note, { signal
       body: {
         decision,
         ...(note ? { note } : {}),
+        ...(actor ? { actor } : {}),
       },
     },
   );
+}
+
+export async function getApplicationNotes(jobId, applicationId, { signal } = {}) {
+  const payload = await apiRequest(
+    `/jobs/${encodeURIComponent(jobId)}/applications/${encodeURIComponent(applicationId)}/notes`,
+    { signal },
+  );
+  return {
+    application_id: payload?.application_id || applicationId,
+    job_id: payload?.job_id ?? Number(jobId),
+    notes: safeArray(payload?.notes),
+    activities: safeArray(payload?.activities),
+  };
+}
+
+export async function addApplicationNote(jobId, applicationId, content, author, { signal } = {}) {
+  return apiRequest(
+    `/jobs/${encodeURIComponent(jobId)}/applications/${encodeURIComponent(applicationId)}/notes`,
+    {
+      method: 'POST',
+      signal,
+      body: {
+        content,
+        ...(author ? { author } : {}),
+      },
+    },
+  );
+}
+
+export async function compareApplications(jobId, ids, { signal } = {}) {
+  const list = safeArray(ids).map((id) => String(id).trim()).filter(Boolean);
+  const payload = await apiRequest(`/jobs/${encodeURIComponent(jobId)}/compare`, {
+    signal,
+    query: { ids: list.join(',') },
+  });
+  return {
+    job_id: payload?.job_id ?? Number(jobId),
+    job_title: payload?.job_title || '',
+    blind_review: Boolean(payload?.blind_review),
+    min_years_experience: toNumber(payload?.min_years_experience, 0),
+    min_education: String(payload?.min_education || 'NONE').toUpperCase(),
+    required_skills: safeArray(payload?.required_skills),
+    nice_to_have_skills: safeArray(payload?.nice_to_have_skills),
+    candidates: safeArray(payload?.candidates).map(normalizeApplication),
+  };
 }
 
 function normalizeLeaderboardItem(raw) {

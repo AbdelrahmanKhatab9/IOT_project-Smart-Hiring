@@ -556,6 +556,65 @@ func (p *Postgres) SetDecision(ctx context.Context, jobID int64, applicationID, 
 	return app, nil
 }
 
+// AddApplicationNote inserts a private recruiter note and populates its generated ID and timestamp.
+func (p *Postgres) AddApplicationNote(ctx context.Context, note *models.RecruiterNote) error {
+	const q = `INSERT INTO application_notes (application_id, job_id, author, content)
+		VALUES ($1,$2,$3,$4) RETURNING id, created_at`
+	return p.pool.QueryRow(ctx, q, note.ApplicationID, note.JobID, note.Author, note.Content).
+		Scan(&note.ID, &note.CreatedAt)
+}
+
+// ListApplicationNotes returns private recruiter notes for an application, newest first.
+func (p *Postgres) ListApplicationNotes(ctx context.Context, jobID int64, applicationID string) ([]models.RecruiterNote, error) {
+	const q = `SELECT id, application_id, job_id, author, content, created_at
+		FROM application_notes WHERE job_id=$1 AND application_id=$2
+		ORDER BY created_at DESC, id DESC`
+	rows, err := p.pool.Query(ctx, q, jobID, applicationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	notes := []models.RecruiterNote{}
+	for rows.Next() {
+		var n models.RecruiterNote
+		if err := rows.Scan(&n.ID, &n.ApplicationID, &n.JobID, &n.Author, &n.Content, &n.CreatedAt); err != nil {
+			return nil, err
+		}
+		notes = append(notes, n)
+	}
+	return notes, rows.Err()
+}
+
+// AddApplicationActivity appends an audit activity entry for an application.
+func (p *Postgres) AddApplicationActivity(ctx context.Context, entry *models.ActivityEntry) error {
+	const q = `INSERT INTO application_activities (application_id, job_id, actor, action, old_value, new_value, details)
+		VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id, created_at`
+	return p.pool.QueryRow(ctx, q,
+		entry.ApplicationID, entry.JobID, entry.Actor, entry.Action, entry.OldValue, entry.NewValue, entry.Details,
+	).Scan(&entry.ID, &entry.CreatedAt)
+}
+
+// ListApplicationActivities returns the activity timeline for an application, newest first.
+func (p *Postgres) ListApplicationActivities(ctx context.Context, jobID int64, applicationID string) ([]models.ActivityEntry, error) {
+	const q = `SELECT id, application_id, job_id, actor, action, COALESCE(old_value,''), COALESCE(new_value,''), COALESCE(details,''), created_at
+		FROM application_activities WHERE job_id=$1 AND application_id=$2
+		ORDER BY created_at DESC, id DESC`
+	rows, err := p.pool.Query(ctx, q, jobID, applicationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	entries := []models.ActivityEntry{}
+	for rows.Next() {
+		var e models.ActivityEntry
+		if err := rows.Scan(&e.ID, &e.ApplicationID, &e.JobID, &e.Actor, &e.Action, &e.OldValue, &e.NewValue, &e.Details, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		entries = append(entries, e)
+	}
+	return entries, rows.Err()
+}
+
 // ApplicationsByIDs hydrates a set of application ids for one job.
 func (p *Postgres) ApplicationsByIDs(ctx context.Context, jobID int64, ids []string) (map[string]models.Application, error) {
 	out := make(map[string]models.Application, len(ids))

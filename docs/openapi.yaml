@@ -707,6 +707,92 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+  /jobs/{job_id}/applications/{application_id}/notes:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+      - $ref: "#/components/parameters/ApplicationID"
+    get:
+      tags: [Scoring & Decisions]
+      summary: List private recruiter notes and activity history for an application
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: Notes and activity timeline
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  application_id:
+                    type: string
+                  job_id:
+                    type: integer
+                    format: int64
+                  notes:
+                    type: array
+                    items:
+                      type: object
+                  activities:
+                    type: array
+                    items:
+                      type: object
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      tags: [Scoring & Decisions]
+      summary: Add a private recruiter note to an application
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content:
+                  type: string
+                  maxLength: 2000
+                author:
+                  type: string
+                  maxLength: 80
+      responses:
+        "201":
+          description: Private note created
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /jobs/{job_id}/compare:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+    get:
+      tags: [Leaderboard & Analytics]
+      summary: Compare 2-5 candidates side by side for a vacancy
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - name: ids
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Comma-separated list of 2 to 5 application IDs
+      responses:
+        "200":
+          description: Side-by-side comparison payload
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /jobs/{job_id}/rescore:
     parameters:
       - $ref: "#/components/parameters/JobID"

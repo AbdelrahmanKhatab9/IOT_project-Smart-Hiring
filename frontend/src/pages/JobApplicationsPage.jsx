@@ -37,7 +37,19 @@ export default function JobApplicationsPage() {
   const [sort, setSort] = useState('score');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
+  const [selectedIds, setSelectedIds] = useState([]);
   const debouncedSearch = useDebounce(search, 300);
+
+  const toggleCompareId = (appId) => {
+    setSelectedIds((prev) => {
+      if (prev.includes(appId)) return prev.filter((id) => id !== appId);
+      if (prev.length >= 5) {
+        toast.warning('Compare limit reached', 'You can compare up to 5 candidates at a time.');
+        return prev;
+      }
+      return [...prev, appId];
+    });
+  };
 
   useEffect(() => {
     setPage(1);
@@ -73,6 +85,21 @@ export default function JobApplicationsPage() {
 
   const columns = useMemo(
     () => [
+      {
+        key: 'compare',
+        header: 'Cmp',
+        width: 48,
+        render: (app) => (
+          <div onClick={(event) => event.stopPropagation()}>
+            <input
+              type="checkbox"
+              checked={selectedIds.includes(app.application_id)}
+              onChange={() => toggleCompareId(app.application_id)}
+              aria-label={`Select ${candidateName(app, job.blind_review)} to compare`}
+            />
+          </div>
+        ),
+      },
       {
         key: 'candidate',
         header: 'Candidate',
@@ -166,7 +193,7 @@ export default function JobApplicationsPage() {
         ),
       },
     ],
-    [job.blind_review, job.job_id, job.status, busyId, trigger],
+    [job.blind_review, job.job_id, job.status, busyId, trigger, selectedIds],
   );
 
   return (
@@ -248,6 +275,17 @@ export default function JobApplicationsPage() {
             <span className="toggle__track" aria-hidden="true" />
             <span>Include knocked out</span>
           </label>
+          {selectedIds.length > 0 ? (
+            <Button
+              variant={selectedIds.length >= 2 ? 'primary' : 'secondary'}
+              size="sm"
+              icon="users"
+              disabled={selectedIds.length < 2}
+              to={`/admin/jobs/${job.job_id}/compare?ids=${encodeURIComponent(selectedIds.join(','))}`}
+            >
+              Compare ({selectedIds.length})
+            </Button>
+          ) : null}
           {hasFilters ? (
             <Button
               variant="ghost"

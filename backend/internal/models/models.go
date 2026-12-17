@@ -469,6 +469,56 @@ type SubmitResult struct {
 type DecisionInput struct {
 	Decision string `json:"decision"`
 	Note     string `json:"note"`
+	Actor    string `json:"actor,omitempty"`
+}
+
+// RecruiterNote is a private recruiter-only note attached to an application.
+type RecruiterNote struct {
+	ID            int64     `json:"id"`
+	ApplicationID string    `json:"application_id"`
+	JobID         int64     `json:"job_id"`
+	Author        string    `json:"author"`
+	Content       string    `json:"content"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+// RecruiterNoteInput creates a private recruiter note.
+type RecruiterNoteInput struct {
+	Content string `json:"content"`
+	Author  string `json:"author,omitempty"`
+}
+
+// ActivityEntry records an auditable recruiter action on a candidate application.
+type ActivityEntry struct {
+	ID            int64     `json:"id"`
+	ApplicationID string    `json:"application_id"`
+	JobID         int64     `json:"job_id"`
+	Actor         string    `json:"actor"`
+	Action        string    `json:"action"`
+	OldValue      string    `json:"old_value,omitempty"`
+	NewValue      string    `json:"new_value,omitempty"`
+	Details       string    `json:"details,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+// ApplicationNotesResponse bundles private recruiter notes and activity history.
+type ApplicationNotesResponse struct {
+	ApplicationID string          `json:"application_id"`
+	JobID         int64           `json:"job_id"`
+	Notes         []RecruiterNote `json:"notes"`
+	Activities    []ActivityEntry `json:"activities"`
+}
+
+// CandidateComparisonResponse returns job requirements alongside selected candidates.
+type CandidateComparisonResponse struct {
+	JobID              int64              `json:"job_id"`
+	JobTitle           string             `json:"job_title"`
+	BlindReview        bool               `json:"blind_review"`
+	MinYearsExperience float64            `json:"min_years_experience"`
+	MinEducation       string             `json:"min_education"`
+	RequiredSkills     []SkillRequirement `json:"required_skills"`
+	NiceToHaveSkills   []string           `json:"nice_to_have_skills"`
+	Candidates         []Application      `json:"candidates"`
 }
 
 // BatchResultItem is one row in a batch response.

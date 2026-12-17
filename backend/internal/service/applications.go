@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -43,7 +45,7 @@ func (s *Service) SubmitApplication(ctx context.Context, jobID int64, in models.
 	if err := s.requireDB(); err != nil {
 		return nil, err
 	}
-	job, err := s.GetJob(ctx, jobID)
+	job, err := s.cachedJob(ctx, jobID)
 	if err != nil {
 		return nil, err
 	}
@@ -185,9 +187,9 @@ func (s *Service) SubmitApplication(ctx context.Context, jobID int64, in models.
 	}
 	hash := sha256.Sum256(hashInput)
 
-	appliedAt := nowUTC()
+	appliedAt := nowUTC().Truncate(time.Millisecond)
 	if in.AppliedAt != nil && !in.AppliedAt.IsZero() {
-		appliedAt = in.AppliedAt.UTC()
+		appliedAt = in.AppliedAt.UTC().Truncate(time.Millisecond)
 	}
 
 	app := &models.Application{
@@ -237,8 +239,10 @@ func (s *Service) SubmitApplication(ctx context.Context, jobID int64, in models.
 		}
 	}
 
-	// Persist the CV document and original upload (best effort).
-	s.saveCVDocument(ctx, jobID, app, originalName, fileType, sizeBytes, extractionStatus, extractionErr, pages)
+	// Persist the CV document in MongoDB asynchronously (best effort) and save original upload.
+	s.enqueueMongo(func(mctx context.Context) {
+		s.saveCVDocument(mctx, jobID, app, originalName, fileType, sizeBytes, extractionStatus, extractionErr, pages)
+	})
 	if upload != nil && len(upload.Data) > 0 {
 		if path, err := cv.SaveOriginal(s.cfg.UploadDir, appID, originalName, upload.Data); err != nil {
 			slog.Warn("original CV could not be stored", "application_id", appID, "error", err)
@@ -275,7 +279,7 @@ func (s *Service) SubmitApplication(ctx context.Context, jobID int64, in models.
 	}, nil
 }
 
-// SubmitBatch processes a batch, reporting per-item outcomes.
+// SubmitBatch processes a batch, reporting per-item outcomes in input order.
 func (s *Service) SubmitBatch(ctx context.Context, jobID int64, in models.BatchInput) (*models.BatchResult, error) {
 	if len(in.Applications) == 0 {
 		return nil, httpx.ErrValidation("applications must contain at least one item")
@@ -283,30 +287,75 @@ func (s *Service) SubmitBatch(ctx context.Context, jobID int64, in models.BatchI
 	if len(in.Applications) > 500 {
 		return nil, httpx.ErrValidation("a batch may contain at most 500 applications")
 	}
-	result := &models.BatchResult{Results: make([]models.BatchResultItem, 0, len(in.Applications))}
-	for _, item := range in.Applications {
+	items := make([]models.BatchResultItem, len(in.Applications))
+	var firstPass []int
+	var dupPass []int
+	seenEmails := make(map[string]struct{}, len(in.Applications))
+
+	for i, item := range in.Applications {
 		if strings.TrimSpace(item.ApplicationID) != "" {
 			appID, err := validateNewApplicationID(item.ApplicationID)
 			if err != nil {
-				result.Rejected++
-				result.Results = append(result.Results, models.BatchResultItem{ApplicationID: item.ApplicationID, Status: "rejected", Error: "VALIDATION_ERROR"})
+				items[i] = models.BatchResultItem{ApplicationID: item.ApplicationID, Status: "rejected", Error: "VALIDATION_ERROR"}
 				continue
 			}
-			item.ApplicationID = appID
+			in.Applications[i].ApplicationID = appID
 		}
+		normEmail := strings.ToLower(strings.TrimSpace(item.Email))
+		if normEmail != "" {
+			if _, exists := seenEmails[normEmail]; exists {
+				dupPass = append(dupPass, i)
+				continue
+			}
+			seenEmails[normEmail] = struct{}{}
+		}
+		firstPass = append(firstPass, i)
+	}
+
+	submitAt := func(idx int) {
+		item := in.Applications[idx]
 		res, err := s.SubmitApplication(ctx, jobID, item, nil)
 		if err != nil {
 			apiErr := httpx.AsAPIError(err)
-			result.Rejected++
-			result.Results = append(result.Results, models.BatchResultItem{
+			items[idx] = models.BatchResultItem{
 				ApplicationID: item.ApplicationID,
 				Status:        "rejected",
 				Error:         apiErr.Code,
-			})
-			continue
+			}
+			return
 		}
-		result.Accepted++
-		result.Results = append(result.Results, models.BatchResultItem{ApplicationID: res.ApplicationID, Status: "accepted"})
+		items[idx] = models.BatchResultItem{ApplicationID: res.ApplicationID, Status: "accepted"}
+	}
+
+	if len(firstPass) > 1 {
+		sem := make(chan struct{}, 16)
+		var wg sync.WaitGroup
+		for _, idx := range firstPass {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(i int) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				submitAt(i)
+			}(idx)
+		}
+		wg.Wait()
+	} else if len(firstPass) == 1 {
+		submitAt(firstPass[0])
+	}
+
+	// Process repeated emails after first-seen emails finish so duplicate rejection is deterministic.
+	for _, idx := range dupPass {
+		submitAt(idx)
+	}
+
+	result := &models.BatchResult{Results: items}
+	for _, it := range items {
+		if it.Status == "accepted" {
+			result.Accepted++
+		} else {
+			result.Rejected++
+		}
 	}
 	return result, nil
 }
@@ -391,7 +440,7 @@ func (s *Service) RecruiterApplication(ctx context.Context, jobID int64, appID s
 	if err := s.requireDB(); err != nil {
 		return nil, err
 	}
-	job, err := s.GetJob(ctx, jobID)
+	job, err := s.cachedJob(ctx, jobID)
 	if err != nil {
 		return nil, err
 	}
@@ -446,7 +495,7 @@ func (s *Service) CandidateStatus(ctx context.Context, appID string) (*models.Ca
 		return nil, httpx.ErrInternal(err)
 	}
 	var jobTitle string
-	if job, err := s.db.GetJob(ctx, app.JobID); err == nil && job != nil {
+	if job, err := s.cachedJob(ctx, app.JobID); err == nil && job != nil {
 		jobTitle = job.Title
 	}
 	return &models.CandidateStatus{
@@ -517,6 +566,11 @@ func (s *Service) LookupApplicationsByEmail(ctx context.Context, email string) (
 
 // SetDecision records a shortlist/reject/hire decision.
 func (s *Service) SetDecision(ctx context.Context, jobID int64, appID, decision, note string) (*models.Application, error) {
+	return s.SetDecisionWithActor(ctx, jobID, appID, decision, note, "Recruiter")
+}
+
+// SetDecisionWithActor records a recruiter decision and logs an auditable activity entry.
+func (s *Service) SetDecisionWithActor(ctx context.Context, jobID int64, appID, decision, note, actor string) (*models.Application, error) {
 	if err := s.requireDB(); err != nil {
 		return nil, err
 	}
@@ -532,12 +586,28 @@ func (s *Service) SetDecision(ctx context.Context, jobID int64, appID, decision,
 	if _, err := s.GetJob(ctx, jobID); err != nil {
 		return nil, err
 	}
+	prevDecision := ""
+	if prev, err := s.db.GetApplicationForJob(ctx, jobID, appID); err == nil && prev != nil {
+		prevDecision = prev.Decision
+	}
 	app, err := s.db.SetDecision(ctx, jobID, appID, decision, note)
 	if errors.Is(err, repository.ErrNotFound) {
 		return nil, httpx.ErrNotFound("application")
 	}
 	if err != nil {
 		return nil, httpx.ErrInternal(err)
+	}
+	actor = normalizeActor(actor)
+	if err := s.db.AddApplicationActivity(ctx, &models.ActivityEntry{
+		ApplicationID: appID,
+		JobID:         jobID,
+		Actor:         actor,
+		Action:        "DECISION_CHANGED",
+		OldValue:      prevDecision,
+		NewValue:      decision,
+		Details:       strings.TrimSpace(note),
+	}); err != nil {
+		slog.Warn("activity log insert failed", "application_id", appID, "error", err)
 	}
 	if s.cache != nil {
 		_ = s.cache.InvalidateApplication(ctx, appID)
@@ -547,6 +617,152 @@ func (s *Service) SetDecision(ctx context.Context, jobID int64, appID, decision,
 		"decision":       decision,
 	}, true)
 	return &app, nil
+}
+
+// ApplicationNotesAndActivity returns private recruiter notes and activity history for an application.
+func (s *Service) ApplicationNotesAndActivity(ctx context.Context, jobID int64, appID string) (*models.ApplicationNotesResponse, error) {
+	if err := s.requireDB(); err != nil {
+		return nil, err
+	}
+	if _, err := s.cachedJob(ctx, jobID); err != nil {
+		return nil, err
+	}
+	if _, err := s.db.GetApplicationForJob(ctx, jobID, appID); errors.Is(err, repository.ErrNotFound) {
+		return nil, httpx.ErrNotFound("application")
+	} else if err != nil {
+		return nil, httpx.ErrInternal(err)
+	}
+	notes, err := s.db.ListApplicationNotes(ctx, jobID, appID)
+	if err != nil {
+		return nil, httpx.ErrInternal(err)
+	}
+	activities, err := s.db.ListApplicationActivities(ctx, jobID, appID)
+	if err != nil {
+		return nil, httpx.ErrInternal(err)
+	}
+	if notes == nil {
+		notes = []models.RecruiterNote{}
+	}
+	if activities == nil {
+		activities = []models.ActivityEntry{}
+	}
+	return &models.ApplicationNotesResponse{
+		ApplicationID: appID,
+		JobID:         jobID,
+		Notes:         notes,
+		Activities:    activities,
+	}, nil
+}
+
+// AddRecruiterNote saves a private recruiter note and appends a corresponding activity entry.
+func (s *Service) AddRecruiterNote(ctx context.Context, jobID int64, appID, author, content string) (*models.RecruiterNote, error) {
+	if err := s.requireDB(); err != nil {
+		return nil, err
+	}
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return nil, httpx.ErrValidation("content is required")
+	}
+	if len(content) > 2000 {
+		return nil, httpx.ErrValidation("content must be at most 2000 characters")
+	}
+	if _, err := s.cachedJob(ctx, jobID); err != nil {
+		return nil, err
+	}
+	if _, err := s.db.GetApplicationForJob(ctx, jobID, appID); errors.Is(err, repository.ErrNotFound) {
+		return nil, httpx.ErrNotFound("application")
+	} else if err != nil {
+		return nil, httpx.ErrInternal(err)
+	}
+	actor := normalizeActor(author)
+	note := &models.RecruiterNote{
+		ApplicationID: appID,
+		JobID:         jobID,
+		Author:        actor,
+		Content:       content,
+	}
+	if err := s.db.AddApplicationNote(ctx, note); err != nil {
+		return nil, httpx.ErrInternal(err)
+	}
+	if err := s.db.AddApplicationActivity(ctx, &models.ActivityEntry{
+		ApplicationID: appID,
+		JobID:         jobID,
+		Actor:         actor,
+		Action:        "NOTE_ADDED",
+		Details:       content,
+	}); err != nil {
+		slog.Warn("activity log insert failed after note", "application_id", appID, "error", err)
+	}
+	return note, nil
+}
+
+// CompareApplications returns 2-5 applications side by side alongside the job requirements.
+func (s *Service) CompareApplications(ctx context.Context, jobID int64, ids []string) (*models.CandidateComparisonResponse, error) {
+	if err := s.requireDB(); err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(ids))
+	cleanIDs := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleanIDs = append(cleanIDs, id)
+	}
+	if len(cleanIDs) < 2 || len(cleanIDs) > 5 {
+		return nil, httpx.ErrValidation("select between 2 and 5 candidates to compare")
+	}
+	job, err := s.cachedJob(ctx, jobID)
+	if err != nil {
+		return nil, err
+	}
+	byID, err := s.db.ApplicationsByIDs(ctx, jobID, cleanIDs)
+	if err != nil {
+		return nil, httpx.ErrInternal(err)
+	}
+	candidates := make([]models.Application, 0, len(cleanIDs))
+	for _, id := range cleanIDs {
+		app, ok := byID[id]
+		if !ok {
+			return nil, httpx.ErrNotFound("application " + id)
+		}
+		maskIfBlind(job, &app)
+		candidates = append(candidates, app)
+	}
+	reqSkills := job.Requirements.RequiredSkills
+	if reqSkills == nil {
+		reqSkills = []models.SkillRequirement{}
+	}
+	niceSkills := job.Requirements.NiceToHaveSkills
+	if niceSkills == nil {
+		niceSkills = []string{}
+	}
+	return &models.CandidateComparisonResponse{
+		JobID:              job.JobID,
+		JobTitle:           job.Title,
+		BlindReview:        job.BlindReview,
+		MinYearsExperience: job.Requirements.MinYearsExperience,
+		MinEducation:       job.Requirements.MinEducation,
+		RequiredSkills:     reqSkills,
+		NiceToHaveSkills:   niceSkills,
+		Candidates:         candidates,
+	}, nil
+}
+
+func normalizeActor(raw string) string {
+	actor := strings.TrimSpace(raw)
+	if actor == "" {
+		return "Recruiter"
+	}
+	if len(actor) > 80 {
+		return actor[:80]
+	}
+	return actor
 }
 
 // RescoreJob asks workers to re-score every application of a job.
@@ -608,7 +824,7 @@ func (s *Service) RecruiterCVFile(ctx context.Context, jobID int64, appID string
 	if err := s.requireDB(); err != nil {
 		return nil, err
 	}
-	job, err := s.GetJob(ctx, jobID)
+	job, err := s.cachedJob(ctx, jobID)
 	if err != nil {
 		return nil, err
 	}
