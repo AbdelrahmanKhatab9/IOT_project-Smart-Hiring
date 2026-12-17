@@ -1,0 +1,219 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend build and unit tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Detect backend module
+        id: detect
+        working-directory: .
+        shell: bash
+        run: |
+          if [ -f backend/go.mod ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::backend/go.mod not found; skipping Go build and tests for now."
+          fi
+
+      - name: Set up Go
+        if: steps.detect.outputs.exists == 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+          cache-dependency-path: backend/go.sum
+
+      - name: Download modules
+        if: steps.detect.outputs.exists == 'true'
+        run: go mod download
+
+      - name: Build
+        if: steps.detect.outputs.exists == 'true'
+        run: go build ./...
+
+      - name: Vet
+        if: steps.detect.outputs.exists == 'true'
+        run: go vet ./...
+
+      - name: Unit tests
+        if: steps.detect.outputs.exists == 'true'
+        run: go test ./...
+
+  cache:
+    name: Redis package tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cache
+    services:
+      redis:
+        image: redis:7.2-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Detect cache module
+        id: detect
+        working-directory: .
+        shell: bash
+        run: |
+          if [ -f cache/go.mod ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::cache/go.mod not found; skipping cache tests."
+          fi
+
+      - name: Set up Go
+        if: steps.detect.outputs.exists == 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache-dependency-path: cache/go.sum
+
+      - name: Cache unit and integration tests
+        if: steps.detect.outputs.exists == 'true'
+        env:
+          REDIS_ADDR: localhost:6379
+        run: go test ./...
+
+  frontend:
+    name: Frontend install and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Detect frontend package
+        id: detect
+        working-directory: .
+        shell: bash
+        run: |
+          if [ -f frontend/package.json ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::frontend/package.json not found; skipping frontend build."
+          fi
+
+      - name: Set up Node
+        if: steps.detect.outputs.exists == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        if: steps.detect.outputs.exists == 'true'
+        shell: bash
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Lint
+        if: steps.detect.outputs.exists == 'true'
+        run: npm run lint --if-present
+
+      - name: Test
+        if: steps.detect.outputs.exists == 'true'
+        run: npm test --if-present
+
+      - name: Build
+        if: steps.detect.outputs.exists == 'true'
+        run: npm run build --if-present
+
+  integration:
+    name: Integration tests (optional)
+    runs-on: ubuntu-latest
+    if: ${{ vars.RUN_INTEGRATION == 'true' }}
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: smart_hiring
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d smart_hiring"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7.2-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Detect backend module
+        id: detect
+        working-directory: .
+        shell: bash
+        run: |
+          if [ -f backend/go.mod ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::backend/go.mod not found; skipping integration tests."
+          fi
+
+      - name: Set up Go
+        if: steps.detect.outputs.exists == 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+          cache-dependency-path: backend/go.sum
+
+      - name: Integration tests
+        if: steps.detect.outputs.exists == 'true'
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/smart_hiring?sslmode=disable
+          REDIS_ADDR: localhost:6379
+          QUEUE_DRIVER: memory
+        run: go test -tags=integration ./...

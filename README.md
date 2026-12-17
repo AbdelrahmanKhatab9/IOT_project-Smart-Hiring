@@ -95,6 +95,56 @@ flowchart LR
 
 Deeper detail: [`docs/architecture.md`](docs/architecture.md).
 
+### Database ER diagram
+
+```mermaid
+erDiagram
+  JOBS ||--o{ APPLICATIONS : receives
+  JOBS ||--o{ JOB_CHANGES : records
+  APPLICATIONS ||--o| CV_DOCUMENTS : "stores metadata (MongoDB)"
+  APPLICATIONS ||--o{ CV_EXTRACTION_HISTORY : "audits rescores (MongoDB)"
+
+  JOBS {
+    bigint job_id PK
+    varchar title
+    jsonb requirements
+    jsonb weights
+    varchar status
+    int version
+  }
+  APPLICATIONS {
+    varchar application_id PK
+    bigint job_id FK
+    varchar email
+    varchar processing_status
+    numeric score
+    boolean knocked_out
+    varchar decision
+    text decision_note
+  }
+  JOB_CHANGES {
+    bigint job_id PK
+    bigint seq PK
+    varchar type
+    jsonb payload
+  }
+  CV_DOCUMENTS {
+    string _id PK "application_id"
+    bigint job_id
+    string original_filename
+    string extraction_status
+    string extracted_text
+  }
+  CV_EXTRACTION_HISTORY {
+    objectId _id PK
+    string application_id
+    int version
+    double score
+  }
+```
+
+Database schemas & lifecycle details: [`docs/database-design.md`](docs/database-design.md) (PostgreSQL) and [`docs/mongodb-design.md`](docs/mongodb-design.md) (MongoDB).
+
 ---
 
 ## Tech stack
@@ -132,7 +182,7 @@ IOT_project/
 │   │   ├── storage/             # PostgreSQL repositories, MongoDB CV store
 │   │   ├── queue/               # Kafka + in-memory queue implementations
 │   │   └── realtime/            # change feed, SSE hub, fallback polling
-│   ├── migrations/              # 000001-000003 SQL migrations + seed.sql
+│   ├── migrations/              # 000001-000005 SQL migrations, mongo/000001 init, seed.sql
 │   ├── uploads/                 # local CV landing area (gitignored, dev only)
 │   ├── go.mod
 │   └── go.sum
@@ -166,7 +216,9 @@ IOT_project/
 │   └── watch.py                 # terminal leaderboard watcher (QA)
 ├── docs/
 │   ├── api-contract.md          # source of truth
+│   ├── openapi.yaml             # OpenAPI 3.0.3 Swagger specification
 │   ├── database-design.md
+│   ├── mongodb-design.md
 │   ├── architecture.md
 │   ├── setup-guide.md
 │   ├── team-roadmap.md
@@ -205,16 +257,16 @@ IOT_project/
 **PowerShell**
 
 ```powershell
-git clone https://github.com/AbdelrahmanKhatab9/IOT_project.git
-cd IOT_project
+git clone https://github.com/AbdelrahmanKhatab9/IOT_project-Smart-Hiring.git
+cd IOT_project-Smart-Hiring
 Copy-Item .env.example .env
 ```
 
 **bash**
 
 ```bash
-git clone https://github.com/AbdelrahmanKhatab9/IOT_project.git
-cd IOT_project
+git clone https://github.com/AbdelrahmanKhatab9/IOT_project-Smart-Hiring.git
+cd IOT_project-Smart-Hiring
 cp .env.example .env
 ```
 
@@ -372,7 +424,7 @@ Compose variables shipped in `.env.example`:
 
 ## API summary
 
-Base URL `http://localhost:8080/api/v1`; 19 contract routes plus the HTML dashboard. Full shapes, errors and examples: [`docs/api-contract.md`](docs/api-contract.md).
+Base URL `http://localhost:8080/api/v1`; OpenAPI 3.0 spec: [`docs/openapi.yaml`](docs/openapi.yaml), human-readable contract: [`docs/api-contract.md`](docs/api-contract.md).
 
 | # | Method & path | Access | Purpose |
 |---|---|---|---|
@@ -465,7 +517,9 @@ Replace the placeholder handles in [`.github/CODEOWNERS`](.github/CODEOWNERS) an
 | Document | What it covers |
 |---|---|
 | [`docs/api-contract.md`](docs/api-contract.md) | **Source of truth**: routes, payloads, errors, scoring, events. Do not edit without team review. |
-| [`docs/database-design.md`](docs/database-design.md) | Table shapes, indexes, consistency rules, migration/seed commands. |
+| [`docs/openapi.yaml`](docs/openapi.yaml) | OpenAPI 3.0.3 specification covering all API endpoints, schemas, auth, and error envelopes. |
+| [`docs/database-design.md`](docs/database-design.md) | PostgreSQL table shapes, indexes, consistency rules, migration/seed commands. |
+| [`docs/mongodb-design.md`](docs/mongodb-design.md) | MongoDB CV collection schemas, indexes, file storage separation, retention, and failure rules. |
 | [`docs/architecture.md`](docs/architecture.md) | Components, request lifecycle, data ownership, consistency, scaling, failure modes, SSE, worked scoring example. |
 | [`docs/setup-guide.md`](docs/setup-guide.md) | Local setup for Windows and bash, verification curls, troubleshooting, reset, no-Docker/no-Kafka modes. |
 | [`docs/team-roadmap.md`](docs/team-roadmap.md) | Roles, branches, commits, PR rules, milestones M0-M4, 8-week plan, dependency graph. |

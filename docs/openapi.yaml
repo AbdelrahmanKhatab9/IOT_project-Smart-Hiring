@@ -1,0 +1,1517 @@
+openapi: 3.0.3
+info:
+  title: Smart Hiring Platform API
+  version: 1.0.0
+  description: |
+    High-throughput candidate intake, asynchronous ATS scoring, Redis-backed live ranking,
+    and Server-Sent Events (SSE) API for the Smart Hiring Platform.
+    PostgreSQL is the authoritative store for jobs, applications, scores, and decisions.
+    MongoDB stores best-effort CV document metadata, extracted text, and extraction history.
+servers:
+  - url: http://localhost:8080/api/v1
+    description: Local API server (v1 prefix)
+  - url: http://localhost:8080
+    description: Root server (health & HTML dashboard)
+tags:
+  - name: System
+    description: Health checks and global platform metrics
+  - name: Auth
+    description: Admin session login
+  - name: Jobs
+    description: Recruiter job lifecycle and public job views
+  - name: Applications
+    description: Candidate submission, CV upload/download, search, and tracking
+  - name: Scoring & Decisions
+    description: Recruiter decisions, single rescore, and job rescore orchestration
+  - name: Ranking & Realtime
+    description: Leaderboard, durable change feed, SSE stream, stats, and analytics
+paths:
+  /health:
+    get:
+      tags: [System]
+      summary: Service and dependency health check
+      description: Checks PostgreSQL, Redis, MongoDB, and Kafka. Reports degraded dependencies cleanly.
+      responses:
+        "200":
+          description: Health status payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /stats:
+    get:
+      tags: [System]
+      summary: Global platform counters
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: Global jobs and applications counts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GlobalStats"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Exchange admin credentials for the API key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username:
+                  type: string
+                  example: admin
+                password:
+                  type: string
+                  format: password
+      responses:
+        "200":
+          description: Valid admin credentials
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  api_key:
+                    type: string
+                  username:
+                    type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /public/jobs:
+    get:
+      tags: [Jobs]
+      summary: List open jobs for candidates (without recruiter weights)
+      parameters:
+        - $ref: "#/components/parameters/Search"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Paginated list of open public jobs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PublicJob"
+                  total:
+                    type: integer
+                    format: int64
+                  limit:
+                    type: integer
+                  offset:
+                    type: integer
+  /jobs:
+    post:
+      tags: [Jobs]
+      summary: Create a new job posting
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JobInput"
+      responses:
+        "201":
+          description: Job created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: created
+                  job_id:
+                    type: integer
+                    format: int64
+                  version:
+                    type: integer
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    get:
+      tags: [Jobs]
+      summary: List and filter jobs (recruiter)
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [OPEN, CLOSED]
+        - $ref: "#/components/parameters/Search"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Paginated jobs list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  jobs:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Job"
+                  count:
+                    type: integer
+                  total:
+                    type: integer
+                    format: int64
+                  limit:
+                    type: integer
+                  offset:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /jobs/{job_id}:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+    get:
+      tags: [Jobs]
+      summary: Get full job details
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: Full job record
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [Jobs]
+      summary: Update job fields (increments version and rescores if requirements/weights change)
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JobInput"
+      responses:
+        "200":
+          description: Updated job
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      tags: [Jobs]
+      summary: Replace/update job fields
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JobInput"
+      responses:
+        "200":
+          description: Updated job
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+    delete:
+      tags: [Jobs]
+      summary: Delete a job and cascade its applications
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: Job deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: deleted
+                  job_id:
+                    type: integer
+                    format: int64
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /jobs/{job_id}/close:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+    post:
+      tags: [Jobs]
+      summary: Close a job so new applications return 403 JOB_CLOSED (idempotent)
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: Closed job status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: closed
+                  job_id:
+                    type: integer
+                    format: int64
+                  version:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /jobs/{job_id}/reopen:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+    post:
+      tags: [Jobs]
+      summary: Reopen a closed job
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: Reopened job status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: open
+                  job_id:
+                    type: integer
+                    format: int64
+                  version:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /jobs/{job_id}/public:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+    get:
+      tags: [Jobs]
+      summary: Get candidate-facing job view without recruiter scoring weights
+      responses:
+        "200":
+          description: Public job object
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicJob"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /jobs/{job_id}/applications:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+    post:
+      tags: [Applications]
+      summary: Submit an application (JSON or multipart CV upload)
+      description: |
+        Accepts application data asynchronously, stores a `QUEUED` stub in PostgreSQL immediately,
+        reserves the `(job_id, email)` identity in Redis, saves CV metadata best-effort in MongoDB,
+        publishes a scoring event, and returns `202 Accepted`. Replaying the same `application_id`
+        with identical identity/payload is idempotent.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApplicationInput"
+          multipart/form-data:
+            schema:
+              type: object
+              required: [name, email]
+              properties:
+                application_id:
+                  type: string
+                name:
+                  type: string
+                email:
+                  type: string
+                  format: email
+                phone:
+                  type: string
+                location:
+                  type: string
+                cv_text:
+                  type: string
+                skills:
+                  type: string
+                  description: Comma-separated list, repeated field, or JSON array string
+                years_experience:
+                  type: number
+                education:
+                  type: string
+                  enum: [NONE, HIGH_SCHOOL, BACHELOR, MASTER, PHD]
+                cv:
+                  type: string
+                  format: binary
+                  description: Uploaded PDF, DOCX, or TXT file (max 10 MB)
+      responses:
+        "202":
+          description: Application accepted and queued for asynchronous scoring
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubmitResult"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "403":
+          $ref: "#/components/responses/JobClosed"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/DuplicateOrConflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+    get:
+      tags: [Applications]
+      summary: Search, filter, and paginate applications for a job
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Search"
+        - $ref: "#/components/parameters/DecisionFilter"
+        - $ref: "#/components/parameters/ProcessingFilter"
+        - name: min_score
+          in: query
+          schema:
+            type: number
+        - name: max_score
+          in: query
+          schema:
+            type: number
+        - $ref: "#/components/parameters/IncludeKnockedOut"
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [score, applied_at, name]
+            default: score
+        - name: order
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Paginated applications list (blind-review masks identity as null)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  job_id:
+                    type: integer
+                    format: int64
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Application"
+                  total:
+                    type: integer
+                    format: int64
+                  limit:
+                    type: integer
+                  offset:
+                    type: integer
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /jobs/{job_id}/applications/batch:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+    post:
+      tags: [Applications]
+      summary: Batch submit up to 500 applications with per-item acceptance results
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [applications]
+              properties:
+                applications:
+                  type: array
+                  maxItems: 500
+                  items:
+                    $ref: "#/components/schemas/ApplicationInput"
+      responses:
+        "202":
+          description: Batch processed with per-item accepted/rejected summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchResult"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /applications:
+    get:
+      tags: [Applications]
+      summary: List and filter applications across all jobs
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Search"
+        - $ref: "#/components/parameters/DecisionFilter"
+        - $ref: "#/components/parameters/ProcessingFilter"
+        - $ref: "#/components/parameters/IncludeKnockedOut"
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [score, applied_at, name]
+            default: score
+        - name: order
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Paginated cross-job applications list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Application"
+                  total:
+                    type: integer
+                    format: int64
+                  limit:
+                    type: integer
+                  offset:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /applications/lookup:
+    get:
+      tags: [Applications]
+      summary: Look up candidate application statuses by email address
+      parameters:
+        - name: email
+          in: query
+          required: true
+          schema:
+            type: string
+            format: email
+      responses:
+        "200":
+          description: Candidate status list matching the email address (no PII contact fields)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmailLookupResult"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /applications/{application_id}:
+    parameters:
+      - $ref: "#/components/parameters/ApplicationID"
+    get:
+      tags: [Applications]
+      summary: Candidate status and score tracker projection
+      responses:
+        "200":
+          description: Public candidate status projection
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CandidateStatus"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /jobs/{job_id}/applications/{application_id}:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+      - $ref: "#/components/parameters/ApplicationID"
+    get:
+      tags: [Applications]
+      summary: Get full recruiter view of one application including CV text and metadata
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: Application details with attached CV metadata and full CV text
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Application"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /jobs/{job_id}/applications/{application_id}/cv:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+      - $ref: "#/components/parameters/ApplicationID"
+      - name: inline
+        in: query
+        schema:
+          type: integer
+          enum: [0, 1]
+        description: Pass 1 to render inline (e.g. PDF preview), otherwise downloads as attachment.
+    get:
+      tags: [Applications]
+      summary: Download or preview the original uploaded CV file (or plain-text fallback)
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: Binary or text CV stream
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+            application/vnd.openxmlformats-officedocument.wordprocessingml.document:
+              schema:
+                type: string
+                format: binary
+            text/plain:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Blocked when blind_review is enabled on the job
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /jobs/{job_id}/applications/{application_id}/score:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+      - $ref: "#/components/parameters/ApplicationID"
+    post:
+      tags: [Scoring & Decisions]
+      summary: Re-queue a single application for scoring
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "202":
+          description: Re-scoring queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: queued
+                  application_id:
+                    type: string
+                  job_id:
+                    type: integer
+                    format: int64
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /jobs/{job_id}/applications/{application_id}/decision:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+      - $ref: "#/components/parameters/ApplicationID"
+    post:
+      tags: [Scoring & Decisions]
+      summary: Set recruiter decision and candidate-visible message
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DecisionInput"
+      responses:
+        "200":
+          description: Decision saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: updated
+                  application_id:
+                    type: string
+                  decision:
+                    type: string
+                    enum: [NEW, SHORTLISTED, REJECTED, HIRED]
+                  decision_note:
+                    type: string
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /jobs/{job_id}/rescore:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+    post:
+      tags: [Scoring & Decisions]
+      summary: Re-score every application of a job against its current version
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "202":
+          description: Job rescore accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: accepted
+                  job_id:
+                    type: integer
+                    format: int64
+                  job_version:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /jobs/{job_id}/leaderboard:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+      - $ref: "#/components/parameters/Limit"
+      - $ref: "#/components/parameters/Offset"
+      - $ref: "#/components/parameters/IncludeKnockedOut"
+      - $ref: "#/components/parameters/DecisionFilter"
+      - name: min_score
+        in: query
+        schema:
+          type: number
+      - $ref: "#/components/parameters/Search"
+    get:
+      tags: [Ranking & Realtime]
+      summary: Ranked candidate leaderboard (Redis ZSET with PostgreSQL tie-break fallback)
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: Leaderboard page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LeaderboardResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /jobs/{job_id}/changes:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+      - name: after_seq
+        in: query
+        schema:
+          type: integer
+          format: int64
+          default: 0
+      - $ref: "#/components/parameters/Limit"
+    get:
+      tags: [Ranking & Realtime]
+      summary: Poll durable job changes after a cursor sequence
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: Change feed slice
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChangesResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /jobs/{job_id}/stream:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+      - name: after_seq
+        in: query
+        schema:
+          type: integer
+          format: int64
+      - name: Last-Event-ID
+        in: header
+        schema:
+          type: string
+    get:
+      tags: [Ranking & Realtime]
+      summary: Live Server-Sent Events (SSE) stream for ranking and decision updates
+      responses:
+        "200":
+          description: SSE event stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+  /jobs/{job_id}/stats:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+    get:
+      tags: [Ranking & Realtime]
+      summary: Live processing counters, histogram, and top candidates for a job
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: Job statistics snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobStats"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /jobs/{job_id}/analytics:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+    get:
+      tags: [Ranking & Realtime]
+      summary: Recruitment funnel, score histogram, skill coverage, and education mix
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: Job analytics summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalyticsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /dashboard/{job_id}:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+    get:
+      tags: [Ranking & Realtime]
+      summary: Built-in live HTML leaderboard dashboard backed by SSE
+      responses:
+        "200":
+          description: HTML dashboard page
+          content:
+            text/html:
+              schema:
+                type: string
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+  parameters:
+    JobID:
+      name: job_id
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+    ApplicationID:
+      name: application_id
+      in: path
+      required: true
+      schema:
+        type: string
+    Search:
+      name: search
+      in: query
+      schema:
+        type: string
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 500
+    Offset:
+      name: offset
+      in: query
+      schema:
+        type: integer
+        minimum: 0
+    IncludeKnockedOut:
+      name: include_knocked_out
+      in: query
+      schema:
+        type: boolean
+        default: false
+    DecisionFilter:
+      name: decision
+      in: query
+      schema:
+        type: string
+        enum: [NEW, SHORTLISTED, REJECTED, HIRED]
+    ProcessingFilter:
+      name: processing_status
+      in: query
+      schema:
+        type: string
+        enum: [QUEUED, SCORED, FAILED]
+  responses:
+    ValidationError:
+      description: Validation failed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Unauthorized:
+      description: Missing or invalid X-API-Key
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    JobClosed:
+      description: Job is closed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Conflict:
+      description: Resource conflict
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    DuplicateOrConflict:
+      description: Duplicate email for this job or conflicting replay payload
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    PayloadTooLarge:
+      description: CV exceeds 10 MB limit
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    UnsupportedMediaType:
+      description: Unsupported CV media type (only PDF, DOCX, TXT)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Unavailable:
+      description: Required dependency unavailable
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              example: VALIDATION_ERROR
+            message:
+              type: string
+            details:
+              type: array
+              items:
+                type: string
+    HealthResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          example: ok
+        version:
+          type: string
+          example: 1.0.0
+        dependencies:
+          type: object
+          additionalProperties:
+            type: string
+    GlobalStats:
+      type: object
+      properties:
+        jobs:
+          type: integer
+          format: int64
+        open_jobs:
+          type: integer
+          format: int64
+        applications:
+          type: integer
+          format: int64
+        queued:
+          type: integer
+          format: int64
+        scored:
+          type: integer
+          format: int64
+        failed:
+          type: integer
+          format: int64
+        uptime_seconds:
+          type: integer
+          format: int64
+    SkillWeight:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        weight:
+          type: number
+          minimum: 0.1
+        must_have:
+          type: boolean
+    Weights:
+      type: object
+      properties:
+        skills:
+          type: number
+        experience:
+          type: number
+        education:
+          type: number
+        text_similarity:
+          type: number
+    JobRequirements:
+      type: object
+      required: [required_skills]
+      properties:
+        required_skills:
+          type: array
+          items:
+            $ref: "#/components/schemas/SkillWeight"
+        nice_to_have_skills:
+          type: array
+          items:
+            type: string
+        min_years_experience:
+          type: number
+        min_education:
+          type: string
+          enum: [NONE, HIGH_SCHOOL, BACHELOR, MASTER, PHD]
+    JobInput:
+      type: object
+      required: [title, description]
+      properties:
+        job_id:
+          type: integer
+          format: int64
+        title:
+          type: string
+        description:
+          type: string
+        location:
+          type: string
+        remote:
+          type: boolean
+        requirements:
+          $ref: "#/components/schemas/JobRequirements"
+        weights:
+          $ref: "#/components/schemas/Weights"
+        top_n:
+          type: integer
+          minimum: 1
+          maximum: 100
+        blind_review:
+          type: boolean
+        closes_at:
+          type: string
+          format: date-time
+          nullable: true
+    Job:
+      allOf:
+        - $ref: "#/components/schemas/JobInput"
+        - type: object
+          properties:
+            status:
+              type: string
+              enum: [OPEN, CLOSED]
+            version:
+              type: integer
+            applications_count:
+              type: integer
+              format: int64
+            created_at:
+              type: string
+              format: date-time
+            updated_at:
+              type: string
+              format: date-time
+    PublicJob:
+      type: object
+      properties:
+        job_id:
+          type: integer
+          format: int64
+        title:
+          type: string
+        description:
+          type: string
+        location:
+          type: string
+        remote:
+          type: boolean
+        status:
+          type: string
+          enum: [OPEN, CLOSED]
+        required_skills:
+          type: array
+          items:
+            $ref: "#/components/schemas/SkillWeight"
+        nice_to_have_skills:
+          type: array
+          items:
+            type: string
+        min_years_experience:
+          type: number
+        min_education:
+          type: string
+        closes_at:
+          type: string
+          format: date-time
+          nullable: true
+    ApplicationInput:
+      type: object
+      required: [name, email]
+      properties:
+        application_id:
+          type: string
+          description: Optional client-supplied ID (<=64 chars); omitted IDs generate short APP-XXXXXXXX codes
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        phone:
+          type: string
+        location:
+          type: string
+        cv_text:
+          type: string
+        skills:
+          type: array
+          items:
+            type: string
+        years_experience:
+          type: number
+        education:
+          type: string
+          enum: [NONE, HIGH_SCHOOL, BACHELOR, MASTER, PHD]
+        applied_at:
+          type: string
+          format: date-time
+    SubmitResult:
+      type: object
+      properties:
+        status:
+          type: string
+          example: accepted
+        application_id:
+          type: string
+          example: APP-7K4M9P2X
+        job_id:
+          type: integer
+          format: int64
+        processing_status:
+          type: string
+          example: QUEUED
+        score:
+          type: number
+          nullable: true
+    BatchResult:
+      type: object
+      properties:
+        accepted:
+          type: integer
+        rejected:
+          type: integer
+        results:
+          type: array
+          items:
+            type: object
+            properties:
+              application_id:
+                type: string
+              status:
+                type: string
+              error:
+                type: string
+    Breakdown:
+      type: object
+      properties:
+        skills:
+          type: number
+        experience:
+          type: number
+        education:
+          type: number
+        text_similarity:
+          type: number
+        weights:
+          $ref: "#/components/schemas/Weights"
+        final_score:
+          type: number
+    CVDoc:
+      type: object
+      nullable: true
+      properties:
+        application_id:
+          type: string
+        job_id:
+          type: integer
+          format: int64
+        original_filename:
+          type: string
+        file_type:
+          type: string
+        size_bytes:
+          type: integer
+          format: int64
+        extraction_status:
+          type: string
+          enum: [SUCCESS, FAILED]
+        extraction_error:
+          type: string
+        pages:
+          type: integer
+        full_text:
+          type: string
+        excerpt:
+          type: string
+        downloadable:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+    Application:
+      type: object
+      properties:
+        application_id:
+          type: string
+        job_id:
+          type: integer
+          format: int64
+        job_title:
+          type: string
+        name:
+          type: string
+          nullable: true
+        email:
+          type: string
+          nullable: true
+        phone:
+          type: string
+          nullable: true
+        location:
+          type: string
+          nullable: true
+        cv_text:
+          type: string
+        skills:
+          type: array
+          items:
+            type: string
+        years_experience:
+          type: number
+        education:
+          type: string
+        processing_status:
+          type: string
+          enum: [QUEUED, SCORED, FAILED]
+        score:
+          type: number
+          nullable: true
+        breakdown:
+          $ref: "#/components/schemas/Breakdown"
+        matched_skills:
+          type: array
+          items:
+            type: string
+        missing_skills:
+          type: array
+          items:
+            type: string
+        knocked_out:
+          type: boolean
+        decision:
+          type: string
+          enum: [NEW, SHORTLISTED, REJECTED, HIRED]
+        decision_note:
+          type: string
+        applied_at:
+          type: string
+          format: date-time
+        scored_at:
+          type: string
+          format: date-time
+          nullable: true
+        cv:
+          $ref: "#/components/schemas/CVDoc"
+    CandidateStatus:
+      type: object
+      properties:
+        application_id:
+          type: string
+        job_id:
+          type: integer
+          format: int64
+        job_title:
+          type: string
+        processing_status:
+          type: string
+          enum: [QUEUED, SCORED, FAILED]
+        score:
+          type: number
+          nullable: true
+        breakdown:
+          $ref: "#/components/schemas/Breakdown"
+        decision:
+          type: string
+          enum: [NEW, SHORTLISTED, REJECTED, HIRED]
+        decision_note:
+          type: string
+        applied_at:
+          type: string
+          format: date-time
+        scored_at:
+          type: string
+          format: date-time
+          nullable: true
+    EmailLookupResult:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+        applications:
+          type: array
+          items:
+            $ref: "#/components/schemas/CandidateStatus"
+    DecisionInput:
+      type: object
+      required: [decision]
+      properties:
+        decision:
+          type: string
+          enum: [NEW, SHORTLISTED, REJECTED, HIRED]
+        note:
+          type: string
+          maxLength: 1000
+    LeaderboardResponse:
+      type: object
+      properties:
+        job_id:
+          type: integer
+          format: int64
+        blind_review:
+          type: boolean
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              rank:
+                type: integer
+              application_id:
+                type: string
+              name:
+                type: string
+                nullable: true
+              score:
+                type: number
+                nullable: true
+              matched_skills:
+                type: array
+                items:
+                  type: string
+              missing_skills:
+                type: array
+                items:
+                  type: string
+              years_experience:
+                type: number
+              education:
+                type: string
+              decision:
+                type: string
+              knocked_out:
+                type: boolean
+              applied_at:
+                type: string
+                format: date-time
+        total:
+          type: integer
+          format: int64
+        updated_at:
+          type: string
+          format: date-time
+          nullable: true
+    ChangesResponse:
+      type: object
+      properties:
+        job_id:
+          type: integer
+          format: int64
+        changes:
+          type: array
+          items:
+            type: object
+            properties:
+              seq:
+                type: integer
+                format: int64
+              type:
+                type: string
+              payload:
+                type: object
+              ts:
+                type: string
+                format: date-time
+        last_seq:
+          type: integer
+          format: int64
+    JobStats:
+      type: object
+      properties:
+        job_id:
+          type: integer
+          format: int64
+        applications:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        decisions:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        score_histogram:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        average_score:
+          type: number
+        knocked_out:
+          type: integer
+          format: int64
+        skills:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        updated_at:
+          type: string
+          format: date-time
+          nullable: true
+    AnalyticsResponse:
+      type: object
+      properties:
+        job_id:
+          type: integer
+          format: int64
+        funnel:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        score_histogram:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        skills:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        average_score:
+          type: number
+        median_score:
+          type: number
+        education_mix:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        updated_at:
+          type: string
+          format: date-time
+          nullable: true

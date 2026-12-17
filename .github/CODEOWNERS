@@ -1,0 +1,34 @@
+# CODEOWNERS — Smart Hiring Platform
+#
+# Replace every @your-org/... team slug and @memberX-... placeholder with real
+# GitHub teams/usernames before enabling required code-owner reviews.
+# Pattern order matters: the last matching pattern wins.
+#
+# Docs: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+
+# Default owner for anything not listed below.
+*                           @your-org/maintainers
+
+# Backend: API, worker, scoring, queue.
+/backend/                   @your-org/backend-team @member1-backend @member4-kafka
+/backend/internal/scoring/  @your-org/backend-team @member4-kafka
+/backend/internal/queue/    @your-org/backend-team @member4-kafka
+/backend/migrations/        @your-org/backend-team @member3-database
+/backend/cmd/worker/        @your-org/backend-team @member4-kafka
+
+# Redis package and Lua scripts.
+/cache/                     @your-org/backend-team @member5-redis
+
+# Frontend: React app, styles, assets.
+/frontend/                  @your-org/frontend-team @member2-frontend
+
+# Infrastructure: Compose, CI support scripts.
+/infrastructure/            @your-org/infra-team @member5-redis
+
+# Documentation, templates, release notes.
+/docs/                      @your-org/docs-team @member6-qa
+/README.md                  @your-org/docs-team @member6-qa
+/.github/                   @your-org/docs-team @member6-qa
+
+# Automation scripts.
+/scripts/                   @your-org/docs-team @member6-qa @member5-redis
